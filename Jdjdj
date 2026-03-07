@@ -1,0 +1,282 @@
+import asyncio
+import os
+import qrcode
+from telethon import TelegramClient
+from telethon.errors import SessionPasswordNeededError
+from telethon.tl.types import User
+
+# Конфигурация
+API_ID = 1234567  # Замените на ваш API ID
+API_HASH = "your_api_hash_here"  # Замените на ваш API Hash
+
+async def qr_login_telethon():
+    """Авторизация в Telegram с помощью QR-кода (Telethon) и сохранение сессии с именем = ID аккаунта"""
+    
+    # Создаем папку для сессий, если её нет
+    sessions_dir = "sessions"
+    if not os.path.exists(sessions_dir):
+        os.makedirs(sessions_dir)
+    
+    # Сначала используем временную сессию для получения ID
+    temp_session_path = os.path.join(sessions_dir, "temp_qr_session")
+    
+    # Создаем клиента с временной сессией
+    client = TelegramClient(temp_session_path, API_ID, API_HASH)
+    
+    final_user_id = None
+    final_user_info = None
+    
+    try:
+        await client.connect()
+        
+        # Проверяем, авторизован ли уже (на случай если есть активная сессия)
+        if await client.is_user_authorized():
+            me = await client.get_me()
+            print(f"✅ Уже есть активная сессия для: {me.first_name} (ID: {me.id})")
+            final_user_id = str(me.id)
+            final_user_info = me
+        else:
+            print("🔄 Запуск QR-код авторизации...")
+            print("📱 Отсканируйте QR-код в приложении Telegram (Настройки > Устройства > Сканировать QR-код)")
+            
+            # Запускаем процесс QR-логина
+            qr_login = await client.qr_login()
+            
+            # Показываем QR-код в консоли и сохраняем как изображение
+            print_qr_code(qr_login.url)
+            save_qr_code(qr_login.url, "telegram_login_qr.png")
+            
+            print("⏳ Ожидание сканирования... (таймаут 60 секунд)")
+            
+            # Ждем, пока пользователь отсканирует код
+            try:
+                # Ожидаем с таймаутом 60 секунд
+                await asyncio.wait_for(qr_login.wait(), timeout=60)
+                print("✅ QR-код отсканирован! Завершаем авторизацию...")
+            except asyncio.TimeoutError:
+                print("❌ Таймаут ожидания. Попробуйте снова.")
+                return
+            
+            # После сканирования нужно вызвать complete для завершения
+            await qr_login.complete()
+            
+            # Получаем информацию о пользователе
+            if await client.is_user_authorized():
+                me = await client.get_me()
+                final_user_id = str(me.id)
+                final_user_info = me
+                print(f"✅ Временная авторизация успешна для ID: {final_user_id}")
+            else:
+                print("❌ Что-то пошло не так при авторизации")
+                return
+    
+    except SessionPasswordNeededError:
+        print("🔐 Требуется двухфакторная аутентификация (2FA)")
+        password = input("Введите ваш пароль 2FA: ")
+        await client.sign_in(password=password)
+        me = await client.get_me()
+        final_user_id = str(me.id)
+        final_user_info = me
+        print(f"✅ Авторизация с 2FA успешна! Привет, {me.first_name}!")
+    
+    except Exception as e:
+        print(f"❌ Ошибка: {e}")
+        return
+    
+    finally:
+        # Отключаем временного клиента
+        await client.disconnect()
+    
+    # Если получили ID пользователя, создаем постоянную сессию с этим ID
+    if final_user_id and final_user_info:
+        await create_permanent_session(final_user_id, final_user_info)
+    
+    # Удаляем временный файл сессии
+    cleanup_temp_session(temp_session_path)
+
+async def create_permanent_session(user_id: str, user_info: User):
+    """Создает постоянную сессию с именем = ID аккаунта"""
+    
+    sessions_dir = "sessions"
+    permanent_session_path = os.path.join(sessions_dir, user_id)
+    
+    # Проверяем, существует ли уже такая сессия
+    if os.path.exists(f"{permanent_session_path}.session"):
+        print(f"⚠️ Сессия с ID {user_id} уже существует")
+        overwrite = input("Перезаписать? (y/n): ").lower()
+        if overwrite != 'y':
+            print("❌ Операция отменена")
+            return
+    
+    # Создаем постоянного клиента
+    client = TelegramClient(permanent_session_path, API_ID, API_HASH)
+    
+    try:
+        await client.connect()
+        
+        # Используем существующую авторизацию из временной сессии
+        # Для этого нам нужно как-то передать авторизацию
+        # Проще всего использовать файл сессии, но Telethon не позволяет легко копировать сессии
+        # Поэтому мы создадим новую сессию и авторизуемся через QR снова, используя тот же токен?
+        # Но это неэффективно. Лучше использовать другой подход:
+        
+        print(f"\n🔐 Создание постоянной сессии для ID {user_id}...")
+        print("⚠️ Вам нужно будет повторно отсканировать QR-код для создания постоянной сессии")
+        
+        # Запускаем QR-логин заново для постоянной сессии
+        qr_login = await client.qr_login()
+        
+        # Показываем QR-код
+        print_qr_code(qr_login.url)
+        save_qr_code(qr_login.url, f"telegram_login_qr_{user_id}.png")
+        
+        print("⏳ Ожидание сканирования...")
+        
+        try:
+            await asyncio.wait_for(qr_login.wait(), timeout=60)
+            await qr_login.complete()
+            
+            if await client.is_user_authorized():
+                me = await client.get_me()
+                print(f"\n✅ Постоянная сессия успешно создана!")
+                print(f"👤 Имя: {me.first_name}")
+                print(f"🆔 ID аккаунта: {me.id}")
+                print(f"📱 Номер телефона: {me.phone_number}")
+                print(f"💾 Сессия сохранена как: {permanent_session_path}.session")
+            else:
+                print("❌ Ошибка при создании постоянной сессии")
+                
+        except asyncio.TimeoutError:
+            print("❌ Таймаут при создании постоянной сессии")
+            
+    except Exception as e:
+        print(f"❌ Ошибка при создании постоянной сессии: {e}")
+    finally:
+        await client.disconnect()
+
+def cleanup_temp_session(temp_session_path):
+    """Удаляет временный файл сессии"""
+    temp_file = f"{temp_session_path}.session"
+    if os.path.exists(temp_file):
+        try:
+            os.remove(temp_file)
+            print("🧹 Временный файл сессии удален")
+        except Exception as e:
+            print(f"⚠️ Не удалось удалить временный файл: {e}")
+
+def print_qr_code(url):
+    """Выводит QR-код в консоль (ASCII art)"""
+    qr = qrcode.QRCode()
+    qr.add_data(url)
+    qr.make(fit=True)
+    qr.print_ascii(invert=True)
+    print(f"\n🔗 Ссылка для QR: {url}")
+
+def save_qr_code(url, filename):
+    """Сохраняет QR-код как изображение"""
+    qr = qrcode.QRCode(
+        version=1,
+        box_size=10,
+        border=5
+    )
+    qr.add_data(url)
+    qr.make(fit=True)
+    
+    img = qr.make_image(fill_color="black", back_color="white")
+    img.save(filename)
+    print(f"💾 QR-код сохранен как: {filename}")
+
+async def list_sessions():
+    """Показать все сохраненные сессии"""
+    sessions_dir = "sessions"
+    if os.path.exists(sessions_dir):
+        sessions = [f for f in os.listdir(sessions_dir) if f.endswith('.session')]
+        if sessions:
+            print("\n📁 Доступные сессии:")
+            for session in sessions:
+                session_name = session.replace('.session', '')
+                # Пытаемся получить информацию о сессии
+                try:
+                    client = TelegramClient(os.path.join(sessions_dir, session_name), API_ID, API_HASH)
+                    await client.connect()
+                    if await client.is_user_authorized():
+                        me = await client.get_me()
+                        print(f"   • ID: {session_name} | Имя: {me.first_name}")
+                    else:
+                        print(f"   • ID: {session_name} | (сессия не активна)")
+                    await client.disconnect()
+                except:
+                    print(f"   • ID: {session_name} | (не удалось получить информацию)")
+        else:
+            print("\n📁 Нет сохраненных сессий")
+    else:
+        print("\n📁 Папка sessions не найдена")
+
+async def use_session_by_id(user_id):
+    """Использовать существующую сессию по ID"""
+    sessions_dir = "sessions"
+    session_path = os.path.join(sessions_dir, str(user_id))
+    
+    if not os.path.exists(f"{session_path}.session"):
+        print(f"❌ Сессия для ID {user_id} не найдена")
+        await list_sessions()
+        return
+    
+    client = TelegramClient(session_path, API_ID, API_HASH)
+    
+    try:
+        await client.connect()
+        if await client.is_user_authorized():
+            me = await client.get_me()
+            print(f"\n✅ Использование сессии для ID {user_id}:")
+            print(f"👤 Имя: {me.first_name}")
+            print(f"📱 Телефон: {me.phone_number}")
+            
+            # Пример получения диалогов
+            dialogs = await client.get_dialogs(limit=5)
+            if dialogs:
+                print("\n💬 Последние диалоги:")
+                for i, dialog in enumerate(dialogs[:5], 1):
+                    title = dialog.name or "Без названия"
+                    print(f"   {i}. {title}")
+        else:
+            print(f"❌ Сессия для ID {user_id} не авторизована")
+    except Exception as e:
+        print(f"❌ Ошибка при использовании сессии: {e}")
+    finally:
+        await client.disconnect()
+
+async def main():
+    """Основная функция с меню"""
+    
+    print("=== QR-код авторизация в Telegram (Telethon) ===")
+    print(f"API ID: {API_ID}")
+    print("-" * 40)
+    
+    while True:
+        print("\n📌 Меню:")
+        print("1. ✨ Создать новую сессию (QR-код)")
+        print("2. 🔑 Использовать существующую сессию")
+        print("3. 📋 Список всех сессий")
+        print("4. 🚪 Выйти")
+        
+        choice = input("Ваш выбор (1-4): ").strip()
+        
+        if choice == "1":
+            await qr_login_telethon()
+        elif choice == "2":
+            user_id = input("Введите ID аккаунта: ").strip()
+            if user_id:
+                await use_session_by_id(user_id)
+            else:
+                print("❌ ID не может быть пустым")
+        elif choice == "3":
+            await list_sessions()
+        elif choice == "4":
+            print("👋 До свидания!")
+            break
+        else:
+            print("❌ Неверный выбор. Пожалуйста, выберите 1-4")
+
+if __name__ == "__main__":
+    asyncio.run(main())
